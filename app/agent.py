@@ -1,3 +1,4 @@
+import concurrent.futures
 import json
 
 from .llm import send_messages
@@ -12,11 +13,40 @@ class SmartAgent:
         self.history = []
         self.tools = tools if tools is not None else get_available_tools()
 
-    def act(self, observation=''):  # direct msg from real user
+    def _execute_parallel_tool_calls(self, tool_calls):
+        """并行执行多个 tool_call，返回 tool result dict 列表"""
+
+        def _run_one(tc):
+            tool_name = tc.function.name
+            parameters = json.loads(tc.function.arguments)
+            try:
+                result = execute_tool(tool_name, parameters)
+                return {
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": str(result),
+                }
+            except Exception as e:
+                return {
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": f"Error: {e}",
+                }
+
+        if not tool_calls:
+            return []
+
+        results = []
+        with concurrent.futures.ThreadPoolExecutor() as executor:
+            futures = [executor.submit(_run_one, tc) for tc in tool_calls]
+            for future in concurrent.futures.as_completed(futures):
+                results.append(future.result())
+        return results
+
+    def act(self, observation=""):
         if observation:
             print(f"{self.name} received observation: {observation}")
-            this_msg = {"role": "user", "content": observation}
-            self.history.append(this_msg)
+            self.history.append({"role": "user", "content": observation})
         response = send_messages(self.history, tools=self.tools)
         return response
 
@@ -27,23 +57,13 @@ class SmartAgent:
             else:
                 action = self.act()
             print(f"{self.name} decided to: {action}")
-            # Here you would implement the logic to execute the action and get a new observation
-            # For demonstration purposes, we'll just break the loop
             self.cur_turn += 1
-            if action.tool_calls:
+            if action.tool_calls is not None:
                 self.history.append(action.model_dump(exclude_none=True))
-                for tool_call in action.tool_calls:
-                    tool_name = tool_call.function.name
-                    parameters = json.loads(tool_call.function.arguments)
-                    result = execute_tool(tool_name, parameters)
-                    print(f"Executed {tool_name} with result: {result}")
-                    self.history.append({
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "content": f"{result}",
-                    })
+                tool_results = self._execute_parallel_tool_calls(action.tool_calls)
+                self.history.extend(tool_results)
             else:
                 return action.content
             if self.cur_turn >= self.max_turns:
                 break
-        return  self.history[-1] if self.history else None
+        return self.history[-1] if self.history else None

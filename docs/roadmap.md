@@ -1,63 +1,83 @@
 # 学习路线图
 
-## 阶段 1：ReAct 模式
+## 阶段 1：ReAct 模式 ✅
 
 ### 目标
 跑通最基本的 agent loop：LLM 思考 → 选工具 → 执行工具 → 拿到结果 → 再思考 → 最终回答。
 
-### 核心模块
+### 实际实现
 
 ```
 app/
-  llm.py     -- 封装 LLM 调用，返回 message（text 或 tool_call）
-  tools.py   -- 工具注册表：tool name → (schema, handler)
-  agent.py   -- run(system_prompt, user_input) → 跑 loop 直到 finish
+  llm.py     -- send_messages(messages, tools) → DeepSeek API
+  tools.py   -- pydantic BaseModel → JSON Schema，TOOL_REGISTRY 手动注册
+  agent.py   -- SmartAgent.run() → while loop，max_turns 保护
 ```
+
+工具：`calculator(expression)`、`get_current_time()`
 
 ### Loop 流程
 
 ```
-1. messages = [system_prompt, user_input]
+1. messages = [user_input]
 2. response = llm.chat(messages, tools)
 3. 如果 response 是文本 → 返回给用户，结束
 4. 如果 response 是 tool_call：
    a. 查找工具 handler
-   b. 执行 handler(tool_args) → tool_result
+   b. pydantic 校验参数 → 执行 handler
    c. messages.append(response, tool_result)
    d. 回到步骤 2
 ```
 
-### 第一批工具
-
-- `calculator(expression: str) -> float` — 安全的数学表达式求值
-- `get_current_time() -> str` — 获取当前时间
-
-工具选择原则：输入输出简单、无副作用、能展示不同参数形态。
-
-### 关键设计问题
-
-1. **安全退出**：loop 必须设最大轮次（如 max_turns=10），防止无限循环
-2. **tool_call 解析**：LLM 返回的 tool_calls 是列表，需要处理空列表/多项的情况
-3. **错误处理**：工具执行异常时，把 error 作为 tool_result 返回给 LLM，让它自行修正
+### 完成标准
+- [x] SmartAgent 跑通 ReAct loop
+- [x] max_turns 保护
+- [x] 错误处理（工具异常返回给 LLM）
+- [x] pydantic BaseModel → JSON Schema 自动生成
+- [x] 单元测试（mock LLM）+ 集成测试（真实 API）
 
 ---
 
-## 阶段 2：多工具注册
+## 阶段 2：多工具注册 ✅
 
 ### 目标
-扩展到 4-5 个工具，建立规范的 tool schema 定义和注册机制，支持并行调用。
+装饰器驱动的工具注册、独立模块、并行执行、文件操作沙箱。
+
+### 实际实现
+
+```
+app/tools/
+  __init__.py       -- 导入触发注册，re-export
+  registry.py       -- @tool() 装饰器、_registry dict
+  sandbox.py        -- resolve_sandbox_path() 路径沙箱
+  calculator.py     -- 迁移自阶段 1
+  current_time.py   -- 迁移自阶段 1
+  web_search.py     -- 新增：DuckDuckGo Instant Answer API
+  file_ops.py       -- 新增：read_file、write_file（带沙箱）
+```
+
+关键设计：
+- **装饰器注册**：`@tool(name, description, input_model)` 自动注册到 `_registry`，加工具只需新建模块 + `from . import xxx`
+- **handler 签名统一**：所有 handler 接收 pydantic model 实例 `fn(params: InputModel) -> Any`
+- **并行执行**：`SmartAgent._execute_parallel_tool_calls()` 用 `ThreadPoolExecutor`，单条异常不影响其他
+- **路径沙箱**：`resolve_sandbox_path()` 拒绝 PROJECT_ROOT 外的路径（包括 `../` 遍历和绝对路径）
 
 ### 新增工具
 
-- `web_search(query: str) -> str` — HTTP 请求模拟搜索
-- `read_file(path: str) -> str` — 读本地文件
-- `write_file(path: str, content: str) -> str` — 写本地文件
+| 工具 | 参数 | 来源 |
+|------|------|------|
+| `web_search` | `query: str` | DuckDuckGo API（无需 key），网络错误返回 string |
+| `read_file` | `path: str` | 沙箱内读文件 |
+| `write_file` | `path: str, content: str` | 沙箱内写文件，自动创建父目录 |
 
-### 关键设计问题
-
-1. **Tool Schema 规范**：统一用 pydantic BaseModel → JSON Schema 的路径
-2. **并行调用**：LLM 可能一次返回多个 tool_calls，考虑并行执行
-3. **工具沙箱**：文件操作限制在项目目录内
+### 完成标准
+- [x] 5 个工具全部通过装饰器注册
+- [x] `get_available_tools()` 自动生成全部 schema
+- [x] `execute_tool()` 自动校验 + 调度
+- [x] 并行工具调用
+- [x] 部分失败不阻塞其他调用
+- [x] 文件操作沙箱通过测试
+- [x] 49 个测试全部通过
 
 ---
 
