@@ -30,6 +30,13 @@ def _make_tool_call_msg(tool_calls_specs: list[dict]):
         tool_calls.append(tc)
 
     msg.tool_calls = tool_calls
+    msg.model_dump.return_value = {
+        "role": "assistant",
+        "tool_calls": [
+            {"id": s["id"], "type": "function", "function": {"name": s["name"], "arguments": s["arguments"]}}
+            for s in tool_calls_specs
+        ],
+    }
     return msg
 
 
